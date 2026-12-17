@@ -285,9 +285,7 @@ impl Config {
         // Validate rate limit numerics in all environments: a zero limit or
         // window would make the limiter useless or deny everything.
         if raw.rate_limit_max < 1 {
-            errors.push(ConfigError::new(
-                "MCP_RATE_LIMIT_MAX must be at least 1",
-            ));
+            errors.push(ConfigError::new("MCP_RATE_LIMIT_MAX must be at least 1"));
         }
         if raw.rate_limit_window_secs < 1 {
             errors.push(ConfigError::new(

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const binary = join(root, "backend/target/debug/commoncal-backend");
+export const mcpInternalApiKey = "isolated-e2e-internal-key";
 
 /** Each journey has its own database, outbox and live rate-limit buckets. */
 export async function isolatedBackend(bootstrap = false, statuses = false) {
@@ -20,6 +21,7 @@ export async function isolatedBackend(bootstrap = false, statuses = false) {
     DATABASE_PATH: database, FRONTEND_DIR: join(root, "frontend/dist"),
     E2E_EMAIL_OUTBOX: outbox, E2E_ICS_FIXTURE: join(root, "e2e/support/controlled.ics"),
     DEFAULT_ADMIN_PASSWORD: "admin-default-password-2026", ACCESS_LOG_LEVEL: "OFF",
+    MCP_INTERNAL_API_KEY: mcpInternalApiKey,
   };
   // APP_ORIGIN must match the chosen port for Origin checks and captured links.
   // Reserve an ephemeral loopback port briefly, then hand it to the app.

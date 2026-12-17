@@ -5,12 +5,19 @@
 // and grant management without exposing the database directly.
 
 use axum::Json;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{FromRef, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use std::sync::Arc;
+
+use crate::event::EventService;
+use crate::mcp_delete_intent::{
+    Clock, CommitDeleteIntent, CommitOutcome, DeleteIntentError, DeleteIntentRecord,
+    NewDeleteIntent, commit_intent, create_intent, get_intent, system_clock,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct TokenExchangeQuery {
@@ -130,26 +137,6 @@ pub struct UpdateEventPayload {
     pub end_utc: Option<String>,
     pub status: Option<String>,
     pub version: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DeleteIntentPayload {
-    pub user_id: i64,
-    pub oauth_client_id: String,
-    pub event_id: i64,
-    pub calendar_id: i64,
-    pub event_version: i64,
-    pub expires_at: i64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DeleteIntentResponse {
-    pub intent_id: String,
-    pub event_id: i64,
-    pub calendar_id: i64,
-    pub event_version: i64,
-    pub expires_at: i64,
-    pub confirmation_state: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,7 +260,42 @@ pub async fn mcp_api_key_middleware(
 
 /// Build the MCP internal API router with every protected route and the
 /// API-key middleware applied.
-pub fn build_mcp_internal_router(pool: SqlitePool, auth: McpApiKeyAuth) -> axum::Router {
+pub fn build_mcp_internal_router(
+    pool: SqlitePool,
+    auth: McpApiKeyAuth,
+    event_service: EventService,
+    app_origin: String,
+) -> axum::Router {
+    build_mcp_internal_router_with_clock(pool, auth, event_service, app_origin, system_clock())
+}
+
+#[derive(Clone)]
+pub struct McpInternalState {
+    pool: SqlitePool,
+    event_service: EventService,
+    app_origin: Arc<str>,
+    clock: Clock,
+}
+
+impl FromRef<McpInternalState> for SqlitePool {
+    fn from_ref(state: &McpInternalState) -> Self {
+        state.pool.clone()
+    }
+}
+
+pub fn build_mcp_internal_router_with_clock(
+    pool: SqlitePool,
+    auth: McpApiKeyAuth,
+    event_service: EventService,
+    app_origin: String,
+    clock: Clock,
+) -> axum::Router {
+    let state = McpInternalState {
+        pool,
+        event_service,
+        app_origin: app_origin.into(),
+        clock,
+    };
     axum::Router::new()
         .route(
             "/internal/token-exchange",
@@ -339,7 +361,7 @@ pub fn build_mcp_internal_router(pool: SqlitePool, auth: McpApiKeyAuth) -> axum:
             auth,
             mcp_api_key_middleware,
         ))
-        .with_state(pool)
+        .with_state(state)
 }
 
 /// RFC 8693 token exchange endpoint.
@@ -724,93 +746,38 @@ pub async fn update_event(
     Ok(Json(event_row_to_response(row)))
 }
 
-/// Create delete intent.
 pub async fn create_delete_intent(
-    State(pool): State<SqlitePool>,
-    Json(payload): Json<DeleteIntentPayload>,
-) -> Result<Json<DeleteIntentResponse>, (StatusCode, String)> {
-    let intent_id = uuid::Uuid::new_v4().to_string();
-
-    sqlx::query(
-        "INSERT INTO delete_intent (id, user_id, oauth_client_id, event_id, calendar_id, event_version, confirmation_state, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)"
-    )
-    .bind(&intent_id)
-    .bind(payload.user_id)
-    .bind(&payload.oauth_client_id)
-    .bind(payload.event_id)
-    .bind(payload.calendar_id)
-    .bind(payload.event_version)
-    .bind(payload.expires_at)
-    .execute(&pool)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    Ok(Json(DeleteIntentResponse {
-        intent_id,
-        event_id: payload.event_id,
-        calendar_id: payload.calendar_id,
-        event_version: payload.event_version,
-        expires_at: payload.expires_at,
-        confirmation_state: "pending".to_string(),
-    }))
+    State(state): State<McpInternalState>,
+    Json(payload): Json<NewDeleteIntent>,
+) -> Result<Json<DeleteIntentRecord>, DeleteIntentError> {
+    create_intent(&state.pool, &state.clock, &state.app_origin, payload)
+        .await
+        .map(Json)
 }
 
-/// Get delete intent.
 pub async fn get_delete_intent(
-    State(pool): State<SqlitePool>,
+    State(state): State<McpInternalState>,
     Path(intent_id): Path<String>,
-) -> Result<Json<DeleteIntentResponse>, (StatusCode, String)> {
-    let intent = sqlx::query_as::<_, (String, i64, String, i64, i64, i64, String, i64)>(
-        "SELECT id, user_id, oauth_client_id, event_id, calendar_id, event_version, confirmation_state, expires_at FROM delete_intent WHERE id = ?"
-    )
-    .bind(&intent_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    match intent {
-        Some((
-            id,
-            _user_id,
-            _client_id,
-            event_id,
-            calendar_id,
-            event_version,
-            confirmation_state,
-            expires_at,
-        )) => Ok(Json(DeleteIntentResponse {
-            intent_id: id,
-            event_id,
-            calendar_id,
-            event_version,
-            expires_at,
-            confirmation_state,
-        })),
-        None => Err((StatusCode::NOT_FOUND, "delete intent not found".to_string())),
-    }
+) -> Result<Json<DeleteIntentRecord>, DeleteIntentError> {
+    get_intent(&state.pool, &state.app_origin, &intent_id)
+        .await
+        .map(Json)
 }
 
-/// Commit delete intent.
 pub async fn commit_delete_intent(
-    State(pool): State<SqlitePool>,
+    State(state): State<McpInternalState>,
     Path(intent_id): Path<String>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let result = sqlx::query(
-        "UPDATE delete_intent SET confirmation_state = 'committed' WHERE id = ? AND confirmation_state = 'pending'"
+    Json(payload): Json<CommitDeleteIntent>,
+) -> Result<Json<CommitOutcome>, DeleteIntentError> {
+    commit_intent(
+        &state.pool,
+        &state.event_service,
+        &state.clock,
+        &intent_id,
+        &payload,
     )
-    .bind(&intent_id)
-    .execute(&pool)
     .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    if result.rows_affected() == 0 {
-        Err((
-            StatusCode::CONFLICT,
-            "delete intent already committed or not found".to_string(),
-        ))
-    } else {
-        Ok(StatusCode::OK)
-    }
+    .map(Json)
 }
 
 /// Get the single authoritative active MCP grant for a user + OAuth client.
@@ -984,7 +951,12 @@ mod tests {
     }
 
     fn build_app(pool: SqlitePool) -> axum::Router {
-        build_mcp_internal_router(pool, McpApiKeyAuth::new(TEST_KEY))
+        build_mcp_internal_router(
+            pool.clone(),
+            McpApiKeyAuth::new(TEST_KEY),
+            EventService::new(pool),
+            "https://commoncal.test".to_owned(),
+        )
     }
 
     fn make_request(method: &str, path: &str, key: Option<&str>) -> axum::extract::Request {
@@ -1067,7 +1039,12 @@ mod tests {
     #[tokio::test]
     async fn empty_configured_key_rejects_all_requests() {
         let pool = test_pool().await;
-        let app = build_mcp_internal_router(pool, McpApiKeyAuth::new(""));
+        let app = build_mcp_internal_router(
+            pool.clone(),
+            McpApiKeyAuth::new(""),
+            EventService::new(pool),
+            "https://commoncal.test".to_owned(),
+        );
         for (method, path) in protected_routes() {
             let app = app.clone();
             let response = app

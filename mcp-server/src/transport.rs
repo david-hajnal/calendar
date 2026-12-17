@@ -19,11 +19,9 @@ pub fn server_config(public_resource_url: &str) -> Result<StreamableHttpServerCo
     // (CLI / non-browser clients), so this blocks cross-origin browser requests
     // without breaking headless clients.
     let origin = url.origin().ascii_serialization();
-    Ok(
-        StreamableHttpServerConfig::default()
-            .with_allowed_hosts([host])
-            .with_allowed_origins([origin]),
-    )
+    Ok(StreamableHttpServerConfig::default()
+        .with_allowed_hosts([host])
+        .with_allowed_origins([origin]))
 }
 
 #[cfg(test)]

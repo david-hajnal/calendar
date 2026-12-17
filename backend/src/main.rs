@@ -216,7 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         session_manager,
         admin_service,
         calendar_service,
-        event_service,
+        event_service.clone(),
         shared_view_service,
         external_feed_service,
         notification_service,
@@ -264,6 +264,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mcp_router = commoncal_backend::mcp_internal::build_mcp_internal_router(
         database.clone(),
         commoncal_backend::mcp_internal::McpApiKeyAuth::new(mcp_internal_api_key),
+        event_service,
+        config.app_origin().to_owned(),
     );
     router = router.merge(mcp_router);
 
@@ -273,6 +275,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mcp_session_manager.clone(),
     );
     router = router.merge(mcp_grant_router);
+
+    router = router.merge(
+        commoncal_backend::mcp_delete_intent::build_delete_intent_router(
+            database.clone(),
+            mcp_session_manager.clone(),
+        ),
+    );
 
     // Add MCP consent routes (session-bound, bridge-backed). The consent flow
     // is only available when the private bridge is configured; otherwise the

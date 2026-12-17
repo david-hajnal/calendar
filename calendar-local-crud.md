@@ -22,5 +22,5 @@
 ## Delete
 | Tool | Description |
 |---|---|
-| `event_delete_prepare` | Begin two-phase deletion (returns a confirmation intent) |
-| `event_delete_commit` | Commit the pending deletion after user confirmation |
+| `event_delete_prepare` | Begin two-phase deletion (returns an intent and a web app confirmation URL) |
+| `event_delete_commit` | Delete the event once the owner confirmed the intent in the web app |

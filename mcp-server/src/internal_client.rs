@@ -43,6 +43,9 @@ pub struct EventInfo {
 #[derive(Debug, Deserialize)]
 pub struct DeleteIntent {
     pub intent_id: String,
+    pub user_id: i64,
+    pub oauth_client_id: String,
+    pub confirmation_url: String,
     pub event_id: i64,
     pub calendar_id: i64,
     pub event_version: i64,
@@ -439,6 +442,41 @@ impl InternalClient {
         Ok(body)
     }
 
+    fn delete_intent_url(
+        &self,
+        intent_id: &str,
+        suffix: Option<&str>,
+    ) -> Result<url::Url, InternalError> {
+        let mut url = self.api_base.clone();
+        {
+            let mut segments = url
+                .path_segments_mut()
+                .map_err(|_| InternalError::Connection("API base cannot be a base".to_string()))?;
+            segments.pop_if_empty();
+            segments.extend(["internal", "mcp", "delete-intents", intent_id]);
+            if let Some(suffix) = suffix {
+                segments.push(suffix);
+            }
+        }
+        Ok(url)
+    }
+
+    async fn api_error(resp: reqwest::Response, fallback: &str) -> InternalError {
+        let status = resp.status().as_u16();
+        let body = resp.json::<serde_json::Value>().await.unwrap_or_default();
+        match body["error"]["code"].as_str() {
+            Some(code) => InternalError::Api {
+                status,
+                code: code.to_string(),
+                message: body["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            },
+            None => InternalError::Http(status, fallback.to_string()),
+        }
+    }
+
     pub async fn create_delete_intent(
         &self,
         payload: &serde_json::Value,
@@ -457,10 +495,7 @@ impl InternalClient {
             .map_err(|e| InternalError::Connection(e.to_string()))?;
 
         if !resp.status().is_success() {
-            return Err(InternalError::Http(
-                resp.status().as_u16(),
-                "create_delete_intent failed".to_string(),
-            ));
+            return Err(Self::api_error(resp, "create_delete_intent failed").await);
         }
 
         let body = resp
@@ -472,10 +507,7 @@ impl InternalClient {
     }
 
     pub async fn get_delete_intent(&self, intent_id: &str) -> Result<DeleteIntent, InternalError> {
-        let url = self
-            .api_base
-            .join(&format!("internal/mcp/delete-intents/{}", intent_id))
-            .map_err(|e| InternalError::Connection(format!("failed to join URL: {}", e)))?;
+        let url = self.delete_intent_url(intent_id, None)?;
         let resp = self
             .http_client
             .get(url.as_str())
@@ -499,23 +531,36 @@ impl InternalClient {
         Ok(body)
     }
 
-    pub async fn commit_delete_intent(&self, intent_id: &str) -> Result<(), InternalError> {
-        let url = self
-            .api_base
-            .join(&format!("internal/mcp/delete-intents/{}/commit", intent_id))
-            .map_err(|e| InternalError::Connection(format!("failed to join URL: {}", e)))?;
+    pub async fn commit_delete_intent(
+        &self,
+        intent_id: &str,
+        user_id: i64,
+        oauth_client_id: &str,
+    ) -> Result<(), InternalError> {
+        let url = self.delete_intent_url(intent_id, Some("commit"))?;
         let resp = self
             .http_client
             .post(url.as_str())
             .header("x-mcp-api-key", &self.api_key)
+            .json(&serde_json::json!({
+                "user_id": user_id,
+                "oauth_client_id": oauth_client_id,
+            }))
             .send()
             .await
             .map_err(|e| InternalError::Connection(e.to_string()))?;
 
         if !resp.status().is_success() {
-            return Err(InternalError::Http(
-                resp.status().as_u16(),
-                "commit_delete_intent failed".to_string(),
+            return Err(Self::api_error(resp, "commit_delete_intent failed").await);
+        }
+
+        let outcome = resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| InternalError::Deserialize(e.to_string()))?;
+        if outcome["deleted"].as_bool() != Some(true) {
+            return Err(InternalError::Deserialize(
+                "commit response did not confirm deletion".to_string(),
             ));
         }
 
@@ -688,6 +733,11 @@ pub enum InternalError {
     Connection(String),
     Http(u16, String),
     Deserialize(String),
+    Api {
+        status: u16,
+        code: String,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for InternalError {
@@ -696,6 +746,11 @@ impl std::fmt::Display for InternalError {
             Self::Connection(msg) => write!(f, "connection error: {}", msg),
             Self::Http(code, msg) => write!(f, "http {}: {}", code, msg),
             Self::Deserialize(msg) => write!(f, "deserialize error: {}", msg),
+            Self::Api {
+                status,
+                code,
+                message,
+            } => write!(f, "api {} {}: {}", status, code, message),
         }
     }
 }
@@ -829,9 +884,15 @@ mod tests {
 
     #[test]
     fn delete_intent_deserializes() {
-        let json = r#"{"intent_id": "abc-123", "event_id": 100, "calendar_id": 1, "event_version": 5, "confirmation_state": "pending", "expires_at": 1700100000}"#;
+        let json = r#"{"intent_id": "abc-123", "user_id": 9, "oauth_client_id": "client-1", "confirmation_url": "https://app.example.test/confirm-delete/abc-123", "event_id": 100, "calendar_id": 1, "event_version": 5, "confirmation_state": "pending", "expires_at": 1700100000}"#;
         let resp: DeleteIntent = serde_json::from_str(json).unwrap();
         assert_eq!(resp.intent_id, "abc-123");
+        assert_eq!(resp.user_id, 9);
+        assert_eq!(resp.oauth_client_id, "client-1");
+        assert_eq!(
+            resp.confirmation_url,
+            "https://app.example.test/confirm-delete/abc-123"
+        );
         assert_eq!(resp.event_id, 100);
         assert_eq!(resp.calendar_id, 1);
         assert_eq!(resp.event_version, 5);

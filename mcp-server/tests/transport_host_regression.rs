@@ -89,8 +89,7 @@ async fn initialize_status_with_origin(host: &str, origin: Option<&str>) -> Stat
 #[tokio::test]
 async fn same_origin_initialize_is_accepted() {
     assert_eq!(
-        initialize_status_with_origin("mcal.hajnal.space", Some("https://mcal.hajnal.space"))
-            .await,
+        initialize_status_with_origin("mcal.hajnal.space", Some("https://mcal.hajnal.space")).await,
         StatusCode::OK
     );
 }
@@ -451,7 +450,6 @@ async fn authenticated_tool_call_keeps_request_identity_across_rmcp_tasks() {
         );
     }
 }
-
 
 #[tokio::test]
 async fn rate_limited_tool_call_returns_safe_error() {

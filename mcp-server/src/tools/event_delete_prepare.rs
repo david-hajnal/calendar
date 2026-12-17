@@ -15,9 +15,6 @@ use crate::mcp_grant::check_calendar_access;
 use crate::output_schema::{ContentBlock, DeletePrepareOutput, EventSummary, ToolOutput};
 use crate::tools::AuthorizedToolContext;
 
-/// Deletion intent expiry in seconds (24 hours).
-const DELETE_INTENT_EXPIRY: i64 = 86400;
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EventDeletePrepareParams {
     /// The calendar the event belongs to.
@@ -63,17 +60,28 @@ pub async fn handle(
             _ => ToolError::Internal(format!("event fetch failed: {}", e)),
         })?;
 
+    let event_version = event_info
+        .version
+        .ok_or_else(|| ToolError::Internal("event has no version".to_string()))?;
+    let title_visible = grant.allow_event_titles || grant.allow_event_details;
+    let time_visible = title_visible || grant.allow_availability;
     let event_summary = EventSummary {
         id: event_info.id,
         calendar_id: event_info.calendar_id,
-        title: event_info.title.clone(),
+        title: event_info.title.clone().filter(|_| title_visible),
         description: None,
         location: None,
         status: event_info.status.clone(),
         event_kind: event_info.event_kind.clone(),
-        start_utc: event_info.start_utc.map(|t| t.to_string()),
-        end_utc: event_info.end_utc.map(|t| t.to_string()),
-        version: event_info.version.unwrap_or(0),
+        start_utc: event_info
+            .start_utc
+            .filter(|_| time_visible)
+            .map(|t| t.to_string()),
+        end_utc: event_info
+            .end_utc
+            .filter(|_| time_visible)
+            .map(|t| t.to_string()),
+        version: event_version,
     };
 
     // Create the delete intent via CommonCal core.
@@ -82,22 +90,25 @@ pub async fn handle(
         "oauth_client_id": context.token.oauth_client_id,
         "event_id": params.event_id,
         "calendar_id": params.calendar_id,
-        "event_version": event_info.version.unwrap_or(0),
-        "expires_at": context.token.auth_time + DELETE_INTENT_EXPIRY,
+        "event_version": event_version,
     });
 
     let delete_intent = context
         .internal_client
         .create_delete_intent(&intent_payload)
         .await
-        .map_err(|e| ToolError::Internal(format!("delete intent creation failed: {}", e)))?;
-
-    // Generate the confirmation URL.
-    let confirmation_url = format!(
-        "{}/confirm-delete/{}",
-        context.internal_client.api_base(),
-        delete_intent.intent_id
-    );
+        .map_err(|e| match e {
+            crate::internal_client::InternalError::Api {
+                status,
+                code,
+                message,
+            } => ToolError::Intent {
+                status,
+                code,
+                message,
+            },
+            other => ToolError::Internal(format!("delete intent creation failed: {}", other)),
+        })?;
 
     // Step 7: Build structured response.
     let output = DeletePrepareOutput {
@@ -105,7 +116,7 @@ pub async fn handle(
         event_summary,
         expires_at: delete_intent.expires_at,
         confirmation_required: true,
-        confirmation_url,
+        confirmation_url: delete_intent.confirmation_url,
     };
 
     let tool_output = ToolOutput {
@@ -127,11 +138,6 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn delete_intent_expiry_is_24_hours() {
-        assert_eq!(DELETE_INTENT_EXPIRY, 86400);
-    }
 
     #[test]
     fn event_delete_prepare_params_deserializes() {

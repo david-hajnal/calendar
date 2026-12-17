@@ -63,6 +63,11 @@ pub enum ToolError {
     Conflict(String),
     RateLimited,
     Internal(String),
+    Intent {
+        status: u16,
+        code: String,
+        message: String,
+    },
 }
 
 impl ToolError {
@@ -75,6 +80,7 @@ impl ToolError {
             Self::Conflict(_) => 409,
             Self::RateLimited => 429,
             Self::Internal(_) => 500,
+            Self::Intent { status, .. } => *status,
         }
     }
 
@@ -87,6 +93,11 @@ impl ToolError {
             Self::Conflict(msg) => (-2003, format!("Conflict: {}", msg)),
             Self::RateLimited => (-2004, "Rate limit exceeded".to_string()),
             Self::Internal(msg) => (-32603, format!("Internal error: {}", msg)),
+            Self::Intent { code, message, .. } => (-2003, format!("{}: {}", code, message)),
+        };
+        let data = match self {
+            Self::Intent { code, .. } => Some(serde_json::json!({ "code": code })),
+            _ => None,
         };
         serde_json::json!({
             "jsonrpc": "2.0",
@@ -94,6 +105,7 @@ impl ToolError {
             "error": {
                 "code": code,
                 "message": message,
+                "data": data,
             },
         })
     }
@@ -109,6 +121,7 @@ impl std::fmt::Display for ToolError {
             Self::Conflict(msg) => write!(f, "conflict: {}", msg),
             Self::RateLimited => write!(f, "rate limited"),
             Self::Internal(msg) => write!(f, "internal error: {}", msg),
+            Self::Intent { code, message, .. } => write!(f, "{}: {}", code, message),
         }
     }
 }

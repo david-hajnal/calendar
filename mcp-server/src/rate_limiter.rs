@@ -78,8 +78,7 @@ impl RateLimiter {
         let mut counters = self.inner.counters.lock().unwrap();
         // Bound memory: drop expired entries once the map grows large.
         if counters.len() > MAX_TRACKED_KEYS {
-            counters
-                .retain(|_, (_, started)| now.duration_since(*started) < self.inner.window);
+            counters.retain(|_, (_, started)| now.duration_since(*started) < self.inner.window);
         }
         let limit = self.inner.limit;
         let window = self.inner.window;

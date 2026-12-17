@@ -24,8 +24,13 @@ async function signIn(page: Page, origin: string): Promise<Owner> {
   await expect(login).toBeOK();
   const { csrf_token: csrf } = await login.json() as { csrf_token: string };
   const session = await (await request.get("/api/v1/auth/session")).json() as { user: { id: number } };
-  const calendars = await (await request.get("/api/v1/calendars")).json() as { id: number }[];
-  return { csrf, userId: session.user.id, calendarId: calendars[0].id, origin, request };
+  const created = await request.post("/api/v1/calendars", {
+    headers: { "x-csrf-token": csrf, origin, "sec-fetch-site": "same-origin" },
+    data: { name: "E2E Delete Team", description: null, color: "#2563eb", default_timezone: "UTC", default_event_visibility: "private", default_notification_rules_json: null },
+  });
+  await expect(created).toBeOK();
+  const calendar = await created.json() as { id: number };
+  return { csrf, userId: session.user.id, calendarId: calendar.id, origin, request };
 }
 
 async function createEvent(owner: Owner, title: string, startUtc: number) {

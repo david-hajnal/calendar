@@ -1,0 +1,58 @@
+.confirm-delete {
+  max-width: 40rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.confirm-delete__list,
+.confirm-delete__results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.confirm-delete__row,
+.confirm-delete__results li {
+  border: 1px solid var(--color-outline-variant);
+  border-radius: 0.75rem;
+  padding: 0.75rem 1rem;
+}
+
+.confirm-delete__row label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 0.75rem;
+  align-items: start;
+}
+
+.confirm-delete__row label > :not(input) {
+  grid-column: 2;
+}
+
+.confirm-delete__title {
+  font-weight: 600;
+}
+
+.confirm-delete__time,
+.confirm-delete__client {
+  color: var(--color-on-surface-variant);
+  font-size: 0.875rem;
+}
+
+.confirm-delete__results li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.confirm-delete__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}

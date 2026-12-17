@@ -20,6 +20,7 @@ import { Settings } from "./settings/Settings";
 import { NotificationDropdown } from "./notification/NotificationDropdown";
 import { listNotifications } from "./notification/api";
 import { DevLoginPage } from "./dev-login";
+import { ConfirmDeletePage } from "./mcp/ConfirmDelete";
 import { useTheme } from "./theme/themeContext";
 
 interface ConsumptionResponse {
@@ -223,6 +224,8 @@ function ThemeToggle() {
   );
 }
 
+const confirmDeletePath = /^\/confirm-delete(?:\/([^/]+))?\/?$/;
+
 function AuthenticatedShell() {
   const { state, api, logout } = useAuth();
   const location = useLocation();
@@ -276,6 +279,7 @@ function AuthenticatedShell() {
 
   const name = state.session.user.display_name ?? state.session.user.email;
   const initials = name.split(/[\s.]+/).slice(0, 2).map((n) => n[0]).join('').toUpperCase().slice(0, 2);
+  const confirmDeleteMatch = confirmDeletePath.exec(window.location.pathname);
   const activeTab = window.location.pathname === "/calendars" ? "calendars" : window.location.pathname === "/shared" ? "shared" : window.location.pathname.startsWith("/settings") ? "settings" : "calendar";
 
   return <main className="app-shell">
@@ -320,7 +324,8 @@ function AuthenticatedShell() {
       {window.location.pathname === "/calendars" && <CalendarManagement api={api} />}
       {window.location.pathname === "/shared" && <CompositeViewManagement api={api} />}
       {window.location.pathname.startsWith("/settings") && <Settings api={api} currentUserId={state.session.user.id} isAdmin={state.session.user.is_superadmin} path={window.location.pathname} navigate={navigate} calendarHref={calendarHref()} />}
-      {window.location.pathname !== "/calendars" && window.location.pathname !== "/shared" && !window.location.pathname.startsWith("/settings") && <CalendarPage api={api} />}
+      {confirmDeleteMatch !== null && <ConfirmDeletePage api={api} intentId={confirmDeleteMatch[1] ?? null} />}
+      {window.location.pathname !== "/calendars" && window.location.pathname !== "/shared" && !window.location.pathname.startsWith("/settings") && confirmDeleteMatch === null && <CalendarPage api={api} />}
     </div>
   </main>;
 }

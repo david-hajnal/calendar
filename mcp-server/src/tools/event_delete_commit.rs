@@ -43,9 +43,13 @@ pub async fn handle(
         ));
     }
 
+    let intent_id = uuid::Uuid::parse_str(&params.intent_id)
+        .map_err(|_| ToolError::BadRequest("intent_id must be a UUID".to_string()))?
+        .to_string();
+
     let delete_intent = context
         .internal_client
-        .get_delete_intent(&params.intent_id)
+        .get_delete_intent(&intent_id)
         .await
         .map_err(|e| match e {
             crate::internal_client::InternalError::Http(404, _) => ToolError::Intent {
@@ -73,7 +77,7 @@ pub async fn handle(
     context
         .internal_client
         .commit_delete_intent(
-            &params.intent_id,
+            &intent_id,
             context.token.user_id,
             &context.token.oauth_client_id,
         )

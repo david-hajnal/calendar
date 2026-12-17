@@ -492,12 +492,21 @@ async fn commit_requires_the_owning_user_and_oauth_client() {
 #[tokio::test]
 async fn commit_respects_calendar_authorization_of_the_intent_owner() {
     let app = TestApplication::new().await;
+    let editor = app
+        .add_member("demoted@example.com", CalendarRole::Editor)
+        .await;
     let (event_id, version) = app.create_event().await;
-    let intent = app.prepare(event_id, version, app.viewer, CLIENT).await;
+    let intent = app.prepare(event_id, version, editor, CLIENT).await;
     let intent_id = intent["intent_id"].as_str().unwrap();
-    app.set_intent_state(intent_id, "confirmed").await;
+    app.decide(editor, "confirm", &[intent_id]).await;
+    sqlx::query("UPDATE calendar_acl SET role = 'viewer' WHERE calendar_id = ? AND user_id = ?")
+        .bind(app.calendar_id)
+        .bind(editor)
+        .execute(&app.pool)
+        .await
+        .unwrap();
 
-    let (status, body) = app.commit(intent_id, app.viewer, CLIENT).await;
+    let (status, body) = app.commit(intent_id, editor, CLIENT).await;
 
     assert!(
         status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
@@ -657,9 +666,12 @@ async fn pending_list_returns_only_the_callers_live_pending_intents() {
     let (first, first_version) = app.create_event().await;
     let (second, second_version) = app.create_event().await;
     let (third, third_version) = app.create_event().await;
+    let other_editor = app
+        .add_member("other-editor@example.com", CalendarRole::Editor)
+        .await;
     let live = app.prepare(first, first_version, app.owner, CLIENT).await;
     let decided = app.prepare(second, second_version, app.owner, CLIENT).await;
-    app.prepare(third, third_version, app.stranger, CLIENT)
+    app.prepare(third, third_version, other_editor, CLIENT)
         .await;
     app.decide(
         app.owner,
@@ -796,14 +808,29 @@ async fn prepare_refuses_an_event_that_is_missing_or_in_another_calendar_or_stal
         })
     };
 
-    let (status, body) = app.prepare_raw(base(event_id + 99, app.calendar_id, version)).await;
-    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "event_not_found"));
+    let (status, body) = app
+        .prepare_raw(base(event_id + 99, app.calendar_id, version))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "event_not_found")
+    );
 
-    let (status, body) = app.prepare_raw(base(event_id, app.calendar_id + 99, version)).await;
-    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "event_not_found"));
+    let (status, body) = app
+        .prepare_raw(base(event_id, app.calendar_id + 99, version))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::NOT_FOUND, "event_not_found")
+    );
 
-    let (status, body) = app.prepare_raw(base(event_id, app.calendar_id, version + 1)).await;
-    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "event_version_mismatch"));
+    let (status, body) = app
+        .prepare_raw(base(event_id, app.calendar_id, version + 1))
+        .await;
+    assert_eq!(
+        (status, error_code(&body)),
+        (StatusCode::CONFLICT, "event_version_mismatch")
+    );
 }
 
 #[tokio::test]
@@ -854,7 +881,9 @@ async fn prepare_caps_pending_intents_per_user_and_client() {
 #[tokio::test]
 async fn view_and_list_hide_event_data_after_the_user_loses_calendar_access() {
     let app = TestApplication::new().await;
-    let editor = app.add_member("editor@example.com", CalendarRole::Editor).await;
+    let editor = app
+        .add_member("editor@example.com", CalendarRole::Editor)
+        .await;
     let (event_id, version) = app.create_event().await;
     let intent = app.prepare(event_id, version, editor, CLIENT).await;
     let intent_id = intent["intent_id"].as_str().unwrap();
@@ -881,7 +910,10 @@ async fn view_and_list_hide_event_data_after_the_user_loses_calendar_access() {
     let (_, list) = app
         .session_request(Method::GET, "/api/v1/mcp-delete-intents", editor, "", true)
         .await;
-    assert!(!list.to_string().contains("Synthetic planning sync"), "{list}");
+    assert!(
+        !list.to_string().contains("Synthetic planning sync"),
+        "{list}"
+    );
 }
 
 #[tokio::test]
@@ -910,7 +942,10 @@ async fn view_flags_recurring_series_so_the_owner_knows_every_occurrence_goes() 
         let other = app.prepare(event_id, version, app.owner, CLIENT).await;
         app.session_request(
             Method::GET,
-            &format!("/api/v1/mcp-delete-intents/{}", other["intent_id"].as_str().unwrap()),
+            &format!(
+                "/api/v1/mcp-delete-intents/{}",
+                other["intent_id"].as_str().unwrap()
+            ),
             app.owner,
             "",
             true,
@@ -921,7 +956,10 @@ async fn view_flags_recurring_series_so_the_owner_knows_every_occurrence_goes() 
     let (_, series) = app
         .session_request(
             Method::GET,
-            &format!("/api/v1/mcp-delete-intents/{}", intent["intent_id"].as_str().unwrap()),
+            &format!(
+                "/api/v1/mcp-delete-intents/{}",
+                intent["intent_id"].as_str().unwrap()
+            ),
             app.owner,
             "",
             true,

@@ -161,6 +161,7 @@ export function ConfirmDeletePage({ api, intentId }: { api: ApiClient; intentId:
               />
               <span className="confirm-delete__title">{row.event?.title ?? "Deleted event"}</span>
               {row.event !== null && <span className="confirm-delete__time">{describeEventTime(row.event)}</span>}
+              {row.event?.is_series === true && <span className="confirm-delete__series">This is a recurring event. Deleting it removes every occurrence.</span>}
               <span className="confirm-delete__client">Requested by {row.oauth_client_id}</span>
             </label>
             {row.event_changed && <p className="app-message app-message--error">This event changed since the assistant asked to delete it. Ask the assistant to prepare the deletion again.</p>}

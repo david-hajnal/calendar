@@ -39,6 +39,12 @@
   font-weight: 600;
 }
 
+.confirm-delete__series {
+  color: var(--color-error);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
 .confirm-delete__time,
 .confirm-delete__client {
   color: var(--color-on-surface-variant);

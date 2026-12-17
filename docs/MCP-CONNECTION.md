@@ -82,11 +82,16 @@ in the web app.
    CommonCal records a pending intent that expires 24 hours after creation and
    returns `intent_id`, `expires_at`, `confirmation_url`, and an `event_summary`
    without description, location, links, or attendees. The title is included
-   only when the grant allows event titles. `confirmation_url` is
-   `{APP_ORIGIN}/confirm-delete/{intent_id}`.
+   only when the grant allows event titles or details. Times are included only
+   when the grant also allows availability, titles, or details. Prepare fails
+   when the event does not exist in that calendar, the event has a different
+   version, the owner cannot delete events on that calendar, or the client
+   already has 50 pending intents (`too_many_pending_intents`).
+   `confirmation_url` is `{APP_ORIGIN}/confirm-delete/{intent_id}`.
 2. The owner opens `confirmation_url` while signed in. A signed-out visitor is
    sent to sign in and returns to the same page. The page shows the event title
-   and time and who requested the deletion. The owner picks which pending
+   and time and who requested the deletion. A recurring event is flagged because
+   deleting it removes every occurrence. The owner picks which pending
    requests from the same client to confirm or keep. One decision covers up to
    50 intents. Only the user who owns an intent can see or decide it, and
    decisions use the normal session cookie and CSRF token.
@@ -95,6 +100,9 @@ in the web app.
    authorization, CalDAV tombstones and sync tokens, audit, and notification
    replanning behave the same. The response is `{"deleted": true}` only after
    the event is gone.
+
+An owner can still withdraw a confirmation before commit by sending a `reject`
+decision for a confirmed intent. `intent_id` must be a UUID.
 
 `event_delete_commit` fails and deletes nothing with one of these error codes:
 

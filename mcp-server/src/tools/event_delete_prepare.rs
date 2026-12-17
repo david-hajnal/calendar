@@ -60,7 +60,11 @@ pub async fn handle(
             _ => ToolError::Internal(format!("event fetch failed: {}", e)),
         })?;
 
+    let event_version = event_info
+        .version
+        .ok_or_else(|| ToolError::Internal("event has no version".to_string()))?;
     let title_visible = grant.allow_event_titles || grant.allow_event_details;
+    let time_visible = title_visible || grant.allow_availability;
     let event_summary = EventSummary {
         id: event_info.id,
         calendar_id: event_info.calendar_id,
@@ -69,9 +73,15 @@ pub async fn handle(
         location: None,
         status: event_info.status.clone(),
         event_kind: event_info.event_kind.clone(),
-        start_utc: event_info.start_utc.map(|t| t.to_string()),
-        end_utc: event_info.end_utc.map(|t| t.to_string()),
-        version: event_info.version.unwrap_or(0),
+        start_utc: event_info
+            .start_utc
+            .filter(|_| time_visible)
+            .map(|t| t.to_string()),
+        end_utc: event_info
+            .end_utc
+            .filter(|_| time_visible)
+            .map(|t| t.to_string()),
+        version: event_version,
     };
 
     // Create the delete intent via CommonCal core.
@@ -80,14 +90,25 @@ pub async fn handle(
         "oauth_client_id": context.token.oauth_client_id,
         "event_id": params.event_id,
         "calendar_id": params.calendar_id,
-        "event_version": event_info.version.unwrap_or(0),
+        "event_version": event_version,
     });
 
     let delete_intent = context
         .internal_client
         .create_delete_intent(&intent_payload)
         .await
-        .map_err(|e| ToolError::Internal(format!("delete intent creation failed: {}", e)))?;
+        .map_err(|e| match e {
+            crate::internal_client::InternalError::Api {
+                status,
+                code,
+                message,
+            } => ToolError::Intent {
+                status,
+                code,
+                message,
+            },
+            other => ToolError::Internal(format!("delete intent creation failed: {}", other)),
+        })?;
 
     // Step 7: Build structured response.
     let output = DeletePrepareOutput {

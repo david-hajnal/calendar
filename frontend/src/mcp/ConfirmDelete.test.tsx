@@ -22,6 +22,7 @@ function intent(overrides: Partial<DeleteIntentView> = {}): DeleteIntentView {
       start_date: null,
       end_date: null,
       timezone: "UTC",
+      is_series: false,
     },
     ...overrides,
   };
@@ -140,6 +141,22 @@ describe("ConfirmDeletePage", () => {
 
     expect(await screen.findByText(/already rejected/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
+  });
+
+  it("warns that deleting a recurring event removes every occurrence", async () => {
+    const series = intent({ event: { ...intent().event!, is_series: true } });
+    const { fetcher } = route({ single: series, pending: [series] });
+    renderPage(fetcher);
+
+    expect(await screen.findByText(/recurring event.*every occurrence/i)).toBeInTheDocument();
+  });
+
+  it("shows no recurring warning for a single event", async () => {
+    const { fetcher } = route({ single: intent(), pending: [intent()] });
+    renderPage(fetcher);
+
+    await screen.findByRole("checkbox", { name: /Synthetic budget review/ });
+    expect(screen.queryByText(/every occurrence/i)).not.toBeInTheDocument();
   });
 
   it("explains an expired intent", async () => {

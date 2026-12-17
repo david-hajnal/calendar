@@ -7,6 +7,7 @@ export interface DeleteIntentEvent {
   start_date: string | null;
   end_date: string | null;
   timezone: string | null;
+  is_series: boolean;
 }
 
 export interface DeleteIntentView {

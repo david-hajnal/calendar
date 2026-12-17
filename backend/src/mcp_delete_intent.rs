@@ -11,13 +11,19 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
 use crate::{
+    authorization::{
+        AuthorizationDecision, CalendarAction, CalendarRole, PlatformRole,
+        authorize_calendar_action,
+    },
     event::{EventService, EventServiceError},
+    identity::UserStatus,
     sessions::{AuthenticatedSession, SessionManager},
 };
 
 pub const DELETE_INTENT_TTL_SECONDS: i64 = 86_400;
 pub const MAX_DECISION_BATCH: usize = 50;
 const MAX_PENDING_LISTED: i64 = 100;
+pub const MAX_PENDING_PER_CLIENT: i64 = 50;
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -69,6 +75,7 @@ pub enum DeleteIntentError {
     EventVersionMismatch,
     EventNotFound,
     EventReadOnly,
+    TooManyPending,
     InvalidRequest(&'static str),
     Internal,
 }
@@ -85,6 +92,7 @@ impl DeleteIntentError {
             Self::EventVersionMismatch => "event_version_mismatch",
             Self::EventNotFound => "event_not_found",
             Self::EventReadOnly => "event_read_only",
+            Self::TooManyPending => "too_many_pending_intents",
             Self::InvalidRequest(_) => "invalid_request",
             Self::Internal => "internal_error",
         }
@@ -100,6 +108,7 @@ impl DeleteIntentError {
             | Self::AlreadyCommitted
             | Self::EventVersionMismatch
             | Self::EventReadOnly => StatusCode::CONFLICT,
+            Self::TooManyPending => StatusCode::TOO_MANY_REQUESTS,
             Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -116,6 +125,7 @@ impl DeleteIntentError {
             Self::EventVersionMismatch => "event changed after the delete intent was prepared",
             Self::EventNotFound => "event not found or not deletable by the intent owner",
             Self::EventReadOnly => "event is read-only and cannot be deleted",
+            Self::TooManyPending => "too many pending delete intents for this client",
             Self::InvalidRequest(message) => message,
             Self::Internal => "internal error",
         }
@@ -133,6 +143,7 @@ impl IntoResponse for DeleteIntentError {
 
 impl From<sqlx::Error> for DeleteIntentError {
     fn from(_: sqlx::Error) -> Self {
+        tracing::error!(error_code = "delete_intent_database_error");
         Self::Internal
     }
 }
@@ -188,14 +199,68 @@ async fn fetch_intent(
     .await
 }
 
+async fn ensure_user_can_delete_event(
+    pool: &SqlitePool,
+    request: &NewDeleteIntent,
+) -> Result<(), DeleteIntentError> {
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM calendar_acl WHERE calendar_id = ? AND user_id = ?")
+            .bind(request.calendar_id)
+            .bind(request.user_id)
+            .fetch_optional(pool)
+            .await?;
+    let allowed = role
+        .as_deref()
+        .and_then(|role| role.parse::<CalendarRole>().ok())
+        .map(|role| {
+            authorize_calendar_action(
+                UserStatus::Registered,
+                Some(PlatformRole::User),
+                Some(role),
+                CalendarAction::EditAnyEvent,
+            ) == AuthorizationDecision::Allow
+        })
+        .unwrap_or(false);
+    if !allowed {
+        return Err(DeleteIntentError::EventNotFound);
+    }
+    let version: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM events WHERE calendar_id = ? AND id = ?")
+            .bind(request.calendar_id)
+            .bind(request.event_id)
+            .fetch_optional(pool)
+            .await?;
+    match version {
+        None => Err(DeleteIntentError::EventNotFound),
+        Some(version) if version != request.event_version => {
+            Err(DeleteIntentError::EventVersionMismatch)
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 pub async fn create_intent(
     pool: &SqlitePool,
     clock: &Clock,
     app_origin: &str,
     request: NewDeleteIntent,
 ) -> Result<DeleteIntentRecord, DeleteIntentError> {
+    let now = clock();
+    ensure_user_can_delete_event(pool, &request).await?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM delete_intent
+         WHERE user_id = ? AND oauth_client_id = ? AND confirmation_state = 'pending' AND expires_at > ?",
+    )
+    .bind(request.user_id)
+    .bind(&request.oauth_client_id)
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    if pending >= MAX_PENDING_PER_CLIENT {
+        return Err(DeleteIntentError::TooManyPending);
+    }
     let intent_id = uuid::Uuid::new_v4().to_string();
-    let expires_at = clock() + DELETE_INTENT_TTL_SECONDS;
+    let expires_at = now + DELETE_INTENT_TTL_SECONDS;
     sqlx::query(
         "INSERT INTO delete_intent (id, user_id, oauth_client_id, event_id, calendar_id, event_version, confirmation_state, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
@@ -358,7 +423,8 @@ async fn decide_one(
     if intent.confirmation_state == target {
         return Ok(target);
     }
-    if intent.confirmation_state != "pending" {
+    let withdrawing = decision == Decision::Reject && intent.confirmation_state == "confirmed";
+    if intent.confirmation_state != "pending" && !withdrawing {
         return Ok("intent_already_decided");
     }
     if intent.expires_at <= now {
@@ -377,13 +443,15 @@ async fn decide_one(
     }
     let updated = sqlx::query(
         "UPDATE delete_intent SET confirmation_state = ?, decided_at = ?
-         WHERE id = ? AND user_id = ? AND confirmation_state = 'pending' AND expires_at > ?",
+         WHERE id = ? AND user_id = ? AND expires_at > ?
+           AND (confirmation_state = 'pending' OR (? AND confirmation_state = 'confirmed'))",
     )
     .bind(target)
     .bind(now)
     .bind(intent_id)
     .bind(user_id)
     .bind(now)
+    .bind(withdrawing)
     .execute(pool)
     .await?;
     Ok(if updated.rows_affected() == 1 {
@@ -427,6 +495,7 @@ pub struct IntentEventView {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub timezone: Option<String>,
+    pub is_series: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -462,6 +531,7 @@ struct IntentViewRow {
     event_timezone: Option<String>,
     all_day_start_date: Option<String>,
     all_day_end_date: Option<String>,
+    is_series: Option<i64>,
 }
 
 impl IntentViewRow {
@@ -476,6 +546,7 @@ impl IntentViewRow {
             start_date: self.all_day_start_date,
             end_date: self.all_day_end_date,
             timezone: self.event_timezone,
+            is_series: self.is_series == Some(1),
         });
         IntentView {
             intent_id: self.id,
@@ -496,9 +567,15 @@ impl IntentViewRow {
 
 const VIEW_SELECT: &str = "SELECT d.id, d.calendar_id, d.event_id, d.oauth_client_id, d.confirmation_state, d.expires_at, d.event_version,
         e.title, e.version AS current_version, e.timed_start_utc, e.timed_end_utc, e.event_timezone,
-        e.all_day_start_date, e.all_day_end_date
+        e.all_day_start_date, e.all_day_end_date,
+        CASE WHEN e.id IS NULL THEN NULL WHEN e.recurrence_rule IS NULL THEN 0 ELSE 1 END AS is_series
  FROM delete_intent d
- LEFT JOIN events e ON e.id = d.event_id AND e.calendar_id = d.calendar_id";
+ LEFT JOIN events e ON e.id = d.event_id AND e.calendar_id = d.calendar_id
+   AND EXISTS (
+     SELECT 1 FROM calendar_acl a
+     WHERE a.calendar_id = d.calendar_id AND a.user_id = d.user_id
+       AND a.role IN ('owner', 'manager', 'editor', 'viewer')
+   )";
 
 pub async fn view_intent(
     pool: &SqlitePool,

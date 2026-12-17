@@ -442,6 +442,41 @@ impl InternalClient {
         Ok(body)
     }
 
+    fn delete_intent_url(
+        &self,
+        intent_id: &str,
+        suffix: Option<&str>,
+    ) -> Result<url::Url, InternalError> {
+        let mut url = self.api_base.clone();
+        {
+            let mut segments = url
+                .path_segments_mut()
+                .map_err(|_| InternalError::Connection("API base cannot be a base".to_string()))?;
+            segments.pop_if_empty();
+            segments.extend(["internal", "mcp", "delete-intents", intent_id]);
+            if let Some(suffix) = suffix {
+                segments.push(suffix);
+            }
+        }
+        Ok(url)
+    }
+
+    async fn api_error(resp: reqwest::Response, fallback: &str) -> InternalError {
+        let status = resp.status().as_u16();
+        let body = resp.json::<serde_json::Value>().await.unwrap_or_default();
+        match body["error"]["code"].as_str() {
+            Some(code) => InternalError::Api {
+                status,
+                code: code.to_string(),
+                message: body["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            },
+            None => InternalError::Http(status, fallback.to_string()),
+        }
+    }
+
     pub async fn create_delete_intent(
         &self,
         payload: &serde_json::Value,
@@ -460,10 +495,7 @@ impl InternalClient {
             .map_err(|e| InternalError::Connection(e.to_string()))?;
 
         if !resp.status().is_success() {
-            return Err(InternalError::Http(
-                resp.status().as_u16(),
-                "create_delete_intent failed".to_string(),
-            ));
+            return Err(Self::api_error(resp, "create_delete_intent failed").await);
         }
 
         let body = resp
@@ -475,10 +507,7 @@ impl InternalClient {
     }
 
     pub async fn get_delete_intent(&self, intent_id: &str) -> Result<DeleteIntent, InternalError> {
-        let url = self
-            .api_base
-            .join(&format!("internal/mcp/delete-intents/{}", intent_id))
-            .map_err(|e| InternalError::Connection(format!("failed to join URL: {}", e)))?;
+        let url = self.delete_intent_url(intent_id, None)?;
         let resp = self
             .http_client
             .get(url.as_str())
@@ -508,10 +537,7 @@ impl InternalClient {
         user_id: i64,
         oauth_client_id: &str,
     ) -> Result<(), InternalError> {
-        let url = self
-            .api_base
-            .join(&format!("internal/mcp/delete-intents/{}/commit", intent_id))
-            .map_err(|e| InternalError::Connection(format!("failed to join URL: {}", e)))?;
+        let url = self.delete_intent_url(intent_id, Some("commit"))?;
         let resp = self
             .http_client
             .post(url.as_str())
@@ -524,21 +550,8 @@ impl InternalClient {
             .await
             .map_err(|e| InternalError::Connection(e.to_string()))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.json::<serde_json::Value>().await.unwrap_or_default();
-            let code = body["error"]["code"].as_str();
-            let message = body["error"]["message"].as_str().unwrap_or_default();
-            return Err(match code {
-                Some(code) => InternalError::Api {
-                    status: status.as_u16(),
-                    code: code.to_string(),
-                    message: message.to_string(),
-                },
-                None => {
-                    InternalError::Http(status.as_u16(), "commit_delete_intent failed".to_string())
-                }
-            });
+        if !resp.status().is_success() {
+            return Err(Self::api_error(resp, "commit_delete_intent failed").await);
         }
 
         let outcome = resp

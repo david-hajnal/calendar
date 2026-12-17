@@ -732,3 +732,219 @@ async fn batch_decision_rejects_empty_and_oversized_requests() {
     let (status, _) = app.decide(app.owner, "delete-everything", &["x"]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+const RECURRING_EVENT: &str = r#"{
+    "title":"Synthetic daily sync",
+    "status":"confirmed",
+    "start_utc":1750000100,
+    "end_utc":1750000700,
+    "timezone":"UTC",
+    "recurrence_rule":"FREQ=DAILY;COUNT=3"
+}"#;
+
+impl TestApplication {
+    async fn add_member(&self, email: &str, role: CalendarRole) -> i64 {
+        let user = insert_user(&self.pool, email).await;
+        CalendarRepository::new(self.pool.clone())
+            .add_acl(self.calendar_id, user, role, NOW - 10)
+            .await
+            .unwrap();
+        user
+    }
+
+    async fn prepare_raw(&self, body: Value) -> (StatusCode, Value) {
+        self.internal_request(Method::POST, "/internal/mcp/delete-intents", body)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn prepare_refuses_a_user_who_cannot_delete_events_on_the_calendar() {
+    let app = TestApplication::new().await;
+    let (event_id, version) = app.create_event().await;
+
+    let (status, body) = app
+        .prepare_raw(json!({
+            "user_id": app.viewer,
+            "oauth_client_id": CLIENT,
+            "event_id": event_id,
+            "calendar_id": app.calendar_id,
+            "event_version": version,
+        }))
+        .await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(error_code(&body), "event_not_found");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM delete_intent")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn prepare_refuses_an_event_that_is_missing_or_in_another_calendar_or_stale() {
+    let app = TestApplication::new().await;
+    let (event_id, version) = app.create_event().await;
+    let base = |event: i64, calendar: i64, version: i64| {
+        json!({
+            "user_id": app.owner,
+            "oauth_client_id": CLIENT,
+            "event_id": event,
+            "calendar_id": calendar,
+            "event_version": version,
+        })
+    };
+
+    let (status, body) = app.prepare_raw(base(event_id + 99, app.calendar_id, version)).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "event_not_found"));
+
+    let (status, body) = app.prepare_raw(base(event_id, app.calendar_id + 99, version)).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::NOT_FOUND, "event_not_found"));
+
+    let (status, body) = app.prepare_raw(base(event_id, app.calendar_id, version + 1)).await;
+    assert_eq!((status, error_code(&body)), (StatusCode::CONFLICT, "event_version_mismatch"));
+}
+
+#[tokio::test]
+async fn prepare_caps_pending_intents_per_user_and_client() {
+    let app = TestApplication::new().await;
+    let (event_id, version) = app.create_event().await;
+    for index in 0..50 {
+        sqlx::query(
+            "INSERT INTO delete_intent (id, user_id, oauth_client_id, event_id, calendar_id, event_version, confirmation_state, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+        )
+        .bind(format!("filler-{index}"))
+        .bind(app.owner)
+        .bind(CLIENT)
+        .bind(event_id)
+        .bind(app.calendar_id)
+        .bind(version)
+        .bind(NOW + 100)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    }
+
+    let (status, body) = app
+        .prepare_raw(json!({
+            "user_id": app.owner,
+            "oauth_client_id": CLIENT,
+            "event_id": event_id,
+            "calendar_id": app.calendar_id,
+            "event_version": version,
+        }))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(error_code(&body), "too_many_pending_intents");
+
+    let (status, _) = app
+        .prepare_raw(json!({
+            "user_id": app.owner,
+            "oauth_client_id": OTHER_CLIENT,
+            "event_id": event_id,
+            "calendar_id": app.calendar_id,
+            "event_version": version,
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn view_and_list_hide_event_data_after_the_user_loses_calendar_access() {
+    let app = TestApplication::new().await;
+    let editor = app.add_member("editor@example.com", CalendarRole::Editor).await;
+    let (event_id, version) = app.create_event().await;
+    let intent = app.prepare(event_id, version, editor, CLIENT).await;
+    let intent_id = intent["intent_id"].as_str().unwrap();
+    sqlx::query("DELETE FROM calendar_acl WHERE calendar_id = ? AND user_id = ?")
+        .bind(app.calendar_id)
+        .bind(editor)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    let (status, body) = app
+        .session_request(
+            Method::GET,
+            &format!("/api/v1/mcp-delete-intents/{intent_id}"),
+            editor,
+            "",
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["event"].is_null(), "{body}");
+    assert!(!body.to_string().contains("Synthetic planning sync"));
+
+    let (_, list) = app
+        .session_request(Method::GET, "/api/v1/mcp-delete-intents", editor, "", true)
+        .await;
+    assert!(!list.to_string().contains("Synthetic planning sync"), "{list}");
+}
+
+#[tokio::test]
+async fn view_flags_recurring_series_so_the_owner_knows_every_occurrence_goes() {
+    let app = TestApplication::new().await;
+    let (status, created) = app
+        .session_request(
+            Method::POST,
+            &format!("/api/v1/calendars/{}/events", app.calendar_id),
+            app.owner,
+            RECURRING_EVENT,
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let intent = app
+        .prepare(
+            created["id"].as_i64().unwrap(),
+            created["version"].as_i64().unwrap(),
+            app.owner,
+            CLIENT,
+        )
+        .await;
+    let (_, single) = {
+        let (event_id, version) = app.create_event().await;
+        let other = app.prepare(event_id, version, app.owner, CLIENT).await;
+        app.session_request(
+            Method::GET,
+            &format!("/api/v1/mcp-delete-intents/{}", other["intent_id"].as_str().unwrap()),
+            app.owner,
+            "",
+            true,
+        )
+        .await
+    };
+
+    let (_, series) = app
+        .session_request(
+            Method::GET,
+            &format!("/api/v1/mcp-delete-intents/{}", intent["intent_id"].as_str().unwrap()),
+            app.owner,
+            "",
+            true,
+        )
+        .await;
+
+    assert_eq!(series["event"]["is_series"], true);
+    assert_eq!(single["event"]["is_series"], false);
+}
+
+#[tokio::test]
+async fn owner_can_withdraw_a_confirmation_before_commit() {
+    let app = TestApplication::new().await;
+    let (event_id, version) = app.create_event().await;
+    let intent = app.prepare(event_id, version, app.owner, CLIENT).await;
+    let intent_id = intent["intent_id"].as_str().unwrap();
+    app.decide(app.owner, "confirm", &[intent_id]).await;
+
+    let (_, body) = app.decide(app.owner, "reject", &[intent_id]).await;
+    assert_eq!(body["results"][0]["outcome"], "rejected");
+
+    let (status, body) = app.commit(intent_id, app.owner, CLIENT).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error_code(&body), "intent_rejected");
+    assert!(app.event_exists(event_id).await);
+}

@@ -365,3 +365,67 @@ async fn commit_without_delete_permission_is_forbidden() {
 
     assert!(matches!(error, ToolError::Forbidden(_)));
 }
+
+#[tokio::test]
+async fn commit_rejects_an_intent_id_that_is_not_a_uuid_without_any_internal_request() {
+    for bad in ["../calendars/1/role/42", "a/b", "id?x=1", "%2e%2e/users", ""] {
+        let server = MockServer::start().await;
+        let token = token();
+        let grant = grant(true, true, vec![1]);
+        let internal = client(&server);
+        let context = AuthorizedToolContext {
+            token: &token,
+            grant: &grant,
+            internal_client: &internal,
+        };
+
+        let result = delete_commit(
+            &context,
+            EventDeleteCommitParams {
+                intent_id: bad.to_string(),
+            },
+        )
+        .await;
+
+        assert!(matches!(result, Err(ToolError::BadRequest(_))), "{bad}");
+        assert!(server.received_requests().await.unwrap().is_empty(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn prepare_refuses_an_event_without_a_version() {
+    let server = MockServer::start().await;
+    let mut event = event_json();
+    event.as_object_mut().unwrap().remove("version");
+    Mock::given(method("GET"))
+        .and(path("/internal/mcp/calendars/1/events/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(event))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/internal/mcp/delete-intents"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
+            "pending", USER_ID, CLIENT_ID,
+        )))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let result = prepare(&server, &grant(true, true, vec![1])).await;
+
+    assert!(matches!(result, Err(ToolError::Internal(_))));
+}
+
+#[tokio::test]
+async fn prepare_hides_event_times_from_a_grant_with_no_read_permission() {
+    let server = MockServer::start().await;
+    mount_prepare_backend(&server).await;
+    let mut delete_only = grant(false, true, vec![1]);
+    delete_only.allow_availability = false;
+
+    let output = prepare(&server, &delete_only).await.unwrap();
+
+    assert!(output["event_summary"].get("start_utc").is_none());
+    assert!(output["event_summary"].get("end_utc").is_none());
+    assert!(output["event_summary"].get("title").is_none());
+}

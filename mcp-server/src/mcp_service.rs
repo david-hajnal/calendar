@@ -410,7 +410,7 @@ impl CommonCalServer {
     }
 
     #[tool(
-        description = "Begin the two-phase deletion of an event; returns a confirmation intent."
+        description = "Begin the two-phase deletion of an event. Records a pending intent and returns a confirmation_url that the calendar owner must open in the CommonCal web app to confirm or reject. Nothing is deleted until the owner confirms and event_delete_commit is called. The intent expires 24 hours after it is created."
     )]
     async fn event_delete_prepare(
         &self,
@@ -430,7 +430,9 @@ impl CommonCalServer {
         run_domain_tool(self, "event_delete_prepare", &identity, &grant, result).await
     }
 
-    #[tool(description = "Commit a pending event deletion after the user has confirmed.")]
+    #[tool(
+        description = "Delete the event for an intent that the calendar owner confirmed in the web app. Fails with a typed error code (intent_not_confirmed, intent_rejected, intent_expired, intent_already_committed, event_version_mismatch, intent_not_owned) and deletes nothing when the intent is not confirmed, unexpired, uncommitted, owned by the caller, and for an event that has not changed since prepare."
+    )]
     async fn event_delete_commit(
         &self,
         context: RequestContext<RoleServer>,

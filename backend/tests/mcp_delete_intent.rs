@@ -281,15 +281,6 @@ impl TestApplication {
             == 1
     }
 
-    async fn set_intent_state(&self, intent_id: &str, state: &str) {
-        sqlx::query("UPDATE delete_intent SET confirmation_state = ? WHERE id = ?")
-            .bind(state)
-            .bind(intent_id)
-            .execute(&self.pool)
-            .await
-            .unwrap();
-    }
-
     async fn set_intent_expiry(&self, intent_id: &str, expires_at: i64) {
         sqlx::query("UPDATE delete_intent SET expires_at = ? WHERE id = ?")
             .bind(expires_at)

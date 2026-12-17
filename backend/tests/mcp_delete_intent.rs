@@ -190,7 +190,12 @@ impl TestApplication {
         read_json(response).await
     }
 
-    async fn internal_request(&self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+    async fn internal_request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let response = self
             .router()
             .oneshot(
@@ -218,7 +223,10 @@ impl TestApplication {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        (body["id"].as_i64().unwrap(), body["version"].as_i64().unwrap())
+        (
+            body["id"].as_i64().unwrap(),
+            body["version"].as_i64().unwrap(),
+        )
     }
 
     async fn prepare(&self, event_id: i64, version: i64, user_id: i64, client: &str) -> Value {
@@ -239,7 +247,12 @@ impl TestApplication {
         body
     }
 
-    async fn decide(&self, user_id: i64, decision: &str, intent_ids: &[&str]) -> (StatusCode, Value) {
+    async fn decide(
+        &self,
+        user_id: i64,
+        decision: &str,
+        intent_ids: &[&str],
+    ) -> (StatusCode, Value) {
         self.session_request(
             Method::POST,
             "/api/v1/mcp-delete-intents/decisions",
@@ -526,7 +539,13 @@ async fn owner_view_shows_title_and_time_only() {
     assert_eq!(body["event"]["end_utc"], 1_750_003_700);
     assert_eq!(body["state"], "pending");
     let text = body.to_string();
-    for forbidden in ["description", "location", "dial-in", "Synthetic room", "attendee"] {
+    for forbidden in [
+        "description",
+        "location",
+        "dial-in",
+        "Synthetic room",
+        "attendee",
+    ] {
         assert!(!text.contains(forbidden), "{forbidden} leaked in {text}");
     }
 }
@@ -640,12 +659,23 @@ async fn pending_list_returns_only_the_callers_live_pending_intents() {
     let (third, third_version) = app.create_event().await;
     let live = app.prepare(first, first_version, app.owner, CLIENT).await;
     let decided = app.prepare(second, second_version, app.owner, CLIENT).await;
-    app.prepare(third, third_version, app.stranger, CLIENT).await;
-    app.decide(app.owner, "reject", &[decided["intent_id"].as_str().unwrap()])
+    app.prepare(third, third_version, app.stranger, CLIENT)
         .await;
+    app.decide(
+        app.owner,
+        "reject",
+        &[decided["intent_id"].as_str().unwrap()],
+    )
+    .await;
 
     let (status, body) = app
-        .session_request(Method::GET, "/api/v1/mcp-delete-intents", app.owner, "", true)
+        .session_request(
+            Method::GET,
+            "/api/v1/mcp-delete-intents",
+            app.owner,
+            "",
+            true,
+        )
         .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -665,7 +695,11 @@ async fn batch_decision_confirms_every_listed_intent_and_reports_each_outcome() 
     let (second, second_version) = app.create_event().await;
     let a = app.prepare(first, first_version, app.owner, CLIENT).await;
     let b = app.prepare(second, second_version, app.owner, CLIENT).await;
-    let ids = [a["intent_id"].as_str().unwrap(), b["intent_id"].as_str().unwrap(), "missing"];
+    let ids = [
+        a["intent_id"].as_str().unwrap(),
+        b["intent_id"].as_str().unwrap(),
+        "missing",
+    ];
 
     let (status, body) = app.decide(app.owner, "confirm", &ids).await;
 

@@ -72,6 +72,52 @@ auth-service image rollout before production can accept it; no deployment was
 performed here. Do not infer callback compatibility from older records
 mentioning only `127.0.0.1:7777`. Do not admit arbitrary HTTPS callbacks to make a client pass.
 
+## Deleting events through MCP
+
+A grant with `allow_delete` can delete events on its allowed calendars. The
+calendar owner stays in the loop: nothing is deleted until the owner confirms
+in the web app.
+
+1. The client calls `event_delete_prepare` with `calendar_id` and `event_id`.
+   CommonCal records a pending intent that expires 24 hours after creation and
+   returns `intent_id`, `expires_at`, `confirmation_url`, and an `event_summary`
+   without description, location, links, or attendees. The title is included
+   only when the grant allows event titles. `confirmation_url` is
+   `{APP_ORIGIN}/confirm-delete/{intent_id}`.
+2. The owner opens `confirmation_url` while signed in. A signed-out visitor is
+   sent to sign in and returns to the same page. The page shows the event title
+   and time and who requested the deletion. The owner picks which pending
+   requests from the same client to confirm or keep. One decision covers up to
+   50 intents. Only the user who owns an intent can see or decide it, and
+   decisions use the normal session cookie and CSRF token.
+3. The client calls `event_delete_commit` with `intent_id`. CommonCal deletes
+   the event through the same event service as the web app, so calendar
+   authorization, CalDAV tombstones and sync tokens, audit, and notification
+   replanning behave the same. The response is `{"deleted": true}` only after
+   the event is gone.
+
+`event_delete_commit` fails and deletes nothing with one of these error codes:
+
+| Code | Meaning |
+|---|---|
+| `intent_not_found` | No intent with that ID |
+| `intent_not_owned` | The intent belongs to another user or OAuth client |
+| `intent_not_confirmed` | The owner has not confirmed yet |
+| `intent_rejected` | The owner chose to keep the event |
+| `intent_expired` | The intent is older than 24 hours |
+| `intent_already_committed` | The deletion already happened |
+| `event_version_mismatch` | The event changed after `event_delete_prepare` |
+| `event_not_found` | The event is gone or the owner may not delete it |
+
+The owner also cannot confirm an intent whose event changed after prepare. Ask
+the client to prepare the deletion again.
+
+The session-bound endpoints behind the page are `GET /api/v1/mcp-delete-intents`
+(pending intents of the signed-in user), `GET /api/v1/mcp-delete-intents/{intent_id}`,
+and `POST /api/v1/mcp-delete-intents/decisions` with
+`{"decision": "confirm" | "reject", "intent_ids": [...]}`. The decision response
+lists an outcome per intent, so one stale intent does not block the rest.
+
 ## Server-side revocation
 
 There is currently no grant-management settings screen. While signed into

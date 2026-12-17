@@ -62,7 +62,7 @@ fn client(server: &MockServer) -> InternalClient {
 async fn json_body(response: axum::http::Response<axum::body::Body>) -> Value {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let outer: Value = serde_json::from_slice(&bytes).unwrap();
-    let text = outer["content"][0]["text"].as_str().unwrap();
+    let text = outer["content"][0]["Text"]["text"].as_str().unwrap();
     serde_json::from_str(text).unwrap()
 }
 
@@ -104,9 +104,9 @@ async fn mount_prepare_backend(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/internal/mcp/delete-intents"))
         .and(JsonBodyLacksKey("expires_at"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
-            "pending", USER_ID, CLIENT_ID,
-        )))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(intent_json("pending", USER_ID, CLIENT_ID)),
+        )
         .mount(server)
         .await;
 }
@@ -166,10 +166,12 @@ async fn prepare_returns_the_backend_confirmation_url_not_the_internal_base() {
         output["confirmation_url"],
         format!("{APP_URL}/confirm-delete/intent-1")
     );
-    assert!(!output["confirmation_url"]
-        .as_str()
-        .unwrap()
-        .contains(&server.uri()));
+    assert!(
+        !output["confirmation_url"]
+            .as_str()
+            .unwrap()
+            .contains(&server.uri())
+    );
 }
 
 #[tokio::test]
@@ -188,7 +190,9 @@ async fn prepare_response_exposes_only_what_the_grant_allows() {
     mount_prepare_backend(&server).await;
 
     let with_titles = prepare(&server, &grant(true, true, vec![1])).await.unwrap();
-    let without_titles = prepare(&server, &grant(false, true, vec![1])).await.unwrap();
+    let without_titles = prepare(&server, &grant(false, true, vec![1]))
+        .await
+        .unwrap();
 
     assert_eq!(with_titles["event_summary"]["title"], "Synthetic review");
     assert!(without_titles["event_summary"].get("title").is_none());
@@ -217,7 +221,9 @@ async fn commit_reports_deleted_only_after_the_backend_confirms_deletion() {
     Mock::given(method("GET"))
         .and(path("/internal/mcp/delete-intents/intent-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
-            "confirmed", USER_ID, CLIENT_ID,
+            "confirmed",
+            USER_ID,
+            CLIENT_ID,
         )))
         .mount(&server)
         .await;
@@ -239,7 +245,9 @@ async fn commit_sends_the_caller_identity_so_the_backend_can_enforce_ownership()
     Mock::given(method("GET"))
         .and(path("/internal/mcp/delete-intents/intent-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
-            "confirmed", USER_ID, CLIENT_ID,
+            "confirmed",
+            USER_ID,
+            CLIENT_ID,
         )))
         .mount(&server)
         .await;
@@ -263,7 +271,9 @@ async fn commit_rejects_an_intent_owned_by_another_user_or_client_without_callin
         Mock::given(method("GET"))
             .and(path("/internal/mcp/delete-intents/intent-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
-                "confirmed", owner, client_id,
+                "confirmed",
+                owner,
+                client_id,
             )))
             .mount(&server)
             .await;
@@ -274,7 +284,9 @@ async fn commit_rejects_an_intent_owned_by_another_user_or_client_without_callin
             .mount(&server)
             .await;
 
-        let error = commit(&server, &grant(true, true, vec![1])).await.unwrap_err();
+        let error = commit(&server, &grant(true, true, vec![1]))
+            .await
+            .unwrap_err();
 
         assert_eq!(intent_code(&error), "intent_not_owned");
     }
@@ -286,7 +298,9 @@ async fn commit_rejects_an_intent_for_a_calendar_outside_the_grant() {
     Mock::given(method("GET"))
         .and(path("/internal/mcp/delete-intents/intent-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
-            "confirmed", USER_ID, CLIENT_ID,
+            "confirmed",
+            USER_ID,
+            CLIENT_ID,
         )))
         .mount(&server)
         .await;
@@ -297,7 +311,9 @@ async fn commit_rejects_an_intent_for_a_calendar_outside_the_grant() {
         .mount(&server)
         .await;
 
-    let error = commit(&server, &grant(true, true, vec![2])).await.unwrap_err();
+    let error = commit(&server, &grant(true, true, vec![2]))
+        .await
+        .unwrap_err();
 
     assert!(matches!(error, ToolError::Forbidden(_)));
 }
@@ -317,7 +333,9 @@ async fn commit_maps_backend_refusals_to_typed_errors() {
         Mock::given(method("GET"))
             .and(path("/internal/mcp/delete-intents/intent-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(intent_json(
-                "confirmed", USER_ID, CLIENT_ID,
+                "confirmed",
+                USER_ID,
+                CLIENT_ID,
             )))
             .mount(&server)
             .await;
@@ -329,7 +347,9 @@ async fn commit_maps_backend_refusals_to_typed_errors() {
             .mount(&server)
             .await;
 
-        let error = commit(&server, &grant(true, true, vec![1])).await.unwrap_err();
+        let error = commit(&server, &grant(true, true, vec![1]))
+            .await
+            .unwrap_err();
 
         assert_eq!(intent_code(&error), code);
     }
@@ -339,7 +359,9 @@ async fn commit_maps_backend_refusals_to_typed_errors() {
 async fn commit_without_delete_permission_is_forbidden() {
     let server = MockServer::start().await;
 
-    let error = commit(&server, &grant(true, false, vec![1])).await.unwrap_err();
+    let error = commit(&server, &grant(true, false, vec![1]))
+        .await
+        .unwrap_err();
 
     assert!(matches!(error, ToolError::Forbidden(_)));
 }

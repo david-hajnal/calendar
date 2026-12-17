@@ -188,11 +188,16 @@ impl CommonCalServer {
             }
             ToolError::NotFound => (ErrorCode::INTERNAL_ERROR, "not found".to_string()),
             ToolError::Conflict(msg) => (ErrorCode::INTERNAL_ERROR, format!("conflict: {msg}")),
-            ToolError::RateLimited => {
-                (ErrorCode(-2004), "rate limit exceeded".to_string())
-            }
+            ToolError::RateLimited => (ErrorCode(-2004), "rate limit exceeded".to_string()),
             ToolError::Internal(msg) => {
                 (ErrorCode::INTERNAL_ERROR, format!("internal error: {msg}"))
+            }
+            ToolError::Intent { code, message, .. } => {
+                return ErrorData::new(
+                    ErrorCode::INTERNAL_ERROR,
+                    format!("{code}: {message}"),
+                    Some(serde_json::json!({ "code": code })),
+                );
             }
         };
         ErrorData::new(code, message, None)

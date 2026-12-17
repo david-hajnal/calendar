@@ -1,16 +1,17 @@
 // event_delete_commit tool handler.
 //
-// Commits a pending deletion after the user has confirmed via the confirmation URL.
+// Commits a deletion after the calendar owner has confirmed it in the web app.
 // Requires:
 // - Valid OAuth token
 // - McpGrant with allow_delete=true
-// - Valid delete intent (not expired, not already committed)
+// - Delete intent owned by the caller, confirmed, unexpired and uncommitted
 
 use axum::http::{Response, StatusCode};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::ToolError;
+use crate::mcp_grant::check_calendar_access;
 use crate::output_schema::{ContentBlock, DeleteCommitOutput, ToolOutput};
 use crate::tools::AuthorizedToolContext;
 
@@ -26,8 +27,8 @@ pub struct EventDeleteCommitParams {
 /// 1. Gateway validates the OAuth token and resolves the authoritative grant.
 /// 2. Check the grant's delete permission.
 /// 3. Get the delete intent from CommonCal core.
-/// 4. Verify the intent is not expired and not already committed.
-/// 5. Commit the deletion via CommonCal core.
+/// 4. Verify the intent belongs to the caller and its calendar is in the grant.
+/// 5. Core checks confirmation, expiry and event version, then deletes the event.
 /// 6. Return the result.
 pub async fn handle(
     context: &AuthorizedToolContext<'_>,
@@ -42,40 +43,54 @@ pub async fn handle(
         ));
     }
 
-    // Get the delete intent from CommonCal core.
     let delete_intent = context
         .internal_client
         .get_delete_intent(&params.intent_id)
         .await
         .map_err(|e| match e {
-            crate::internal_client::InternalError::Http(404, _) => {
-                ToolError::BadRequest("delete intent not found".to_string())
-            }
+            crate::internal_client::InternalError::Http(404, _) => ToolError::Intent {
+                status: 404,
+                code: "intent_not_found".to_string(),
+                message: "delete intent not found".to_string(),
+            },
             _ => ToolError::Internal(format!("delete intent fetch failed: {}", e)),
         })?;
 
-    // Step 4: Verify intent is not expired.
-    if delete_intent.expires_at <= crate::mcp_grant::current_time_secs() {
-        return Err(ToolError::BadRequest(
-            "delete intent has expired".to_string(),
-        ));
+    if delete_intent.user_id != context.token.user_id
+        || delete_intent.oauth_client_id != context.token.oauth_client_id
+    {
+        return Err(ToolError::Intent {
+            status: 403,
+            code: "intent_not_owned".to_string(),
+            message: "delete intent belongs to a different user or client".to_string(),
+        });
     }
 
-    // Step 5: Verify intent is not already committed.
-    if delete_intent.confirmation_state == "committed" {
-        return Err(ToolError::Conflict(
-            "delete intent already committed".to_string(),
-        ));
+    if !check_calendar_access(grant, delete_intent.calendar_id) {
+        return Err(ToolError::Forbidden("calendar not in grant".to_string()));
     }
 
-    // Commit the deletion via CommonCal core.
     context
         .internal_client
-        .commit_delete_intent(&params.intent_id)
+        .commit_delete_intent(
+            &params.intent_id,
+            context.token.user_id,
+            &context.token.oauth_client_id,
+        )
         .await
-        .map_err(|e| ToolError::Internal(format!("delete commit failed: {}", e)))?;
+        .map_err(|e| match e {
+            crate::internal_client::InternalError::Api {
+                status,
+                code,
+                message,
+            } => ToolError::Intent {
+                status,
+                code,
+                message,
+            },
+            other => ToolError::Internal(format!("delete commit failed: {}", other)),
+        })?;
 
-    // Step 7: Build structured response.
     let output = DeleteCommitOutput { deleted: true };
 
     let tool_output = ToolOutput {

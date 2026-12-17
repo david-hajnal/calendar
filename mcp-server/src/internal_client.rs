@@ -43,6 +43,9 @@ pub struct EventInfo {
 #[derive(Debug, Deserialize)]
 pub struct DeleteIntent {
     pub intent_id: String,
+    pub user_id: i64,
+    pub oauth_client_id: String,
+    pub confirmation_url: String,
     pub event_id: i64,
     pub calendar_id: i64,
     pub event_version: i64,
@@ -499,7 +502,12 @@ impl InternalClient {
         Ok(body)
     }
 
-    pub async fn commit_delete_intent(&self, intent_id: &str) -> Result<(), InternalError> {
+    pub async fn commit_delete_intent(
+        &self,
+        intent_id: &str,
+        user_id: i64,
+        oauth_client_id: &str,
+    ) -> Result<(), InternalError> {
         let url = self
             .api_base
             .join(&format!("internal/mcp/delete-intents/{}/commit", intent_id))
@@ -508,14 +516,38 @@ impl InternalClient {
             .http_client
             .post(url.as_str())
             .header("x-mcp-api-key", &self.api_key)
+            .json(&serde_json::json!({
+                "user_id": user_id,
+                "oauth_client_id": oauth_client_id,
+            }))
             .send()
             .await
             .map_err(|e| InternalError::Connection(e.to_string()))?;
 
-        if !resp.status().is_success() {
-            return Err(InternalError::Http(
-                resp.status().as_u16(),
-                "commit_delete_intent failed".to_string(),
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let code = body["error"]["code"].as_str();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(match code {
+                Some(code) => InternalError::Api {
+                    status: status.as_u16(),
+                    code: code.to_string(),
+                    message: message.to_string(),
+                },
+                None => {
+                    InternalError::Http(status.as_u16(), "commit_delete_intent failed".to_string())
+                }
+            });
+        }
+
+        let outcome = resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| InternalError::Deserialize(e.to_string()))?;
+        if outcome["deleted"].as_bool() != Some(true) {
+            return Err(InternalError::Deserialize(
+                "commit response did not confirm deletion".to_string(),
             ));
         }
 
@@ -688,6 +720,11 @@ pub enum InternalError {
     Connection(String),
     Http(u16, String),
     Deserialize(String),
+    Api {
+        status: u16,
+        code: String,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for InternalError {
@@ -696,6 +733,11 @@ impl std::fmt::Display for InternalError {
             Self::Connection(msg) => write!(f, "connection error: {}", msg),
             Self::Http(code, msg) => write!(f, "http {}: {}", code, msg),
             Self::Deserialize(msg) => write!(f, "deserialize error: {}", msg),
+            Self::Api {
+                status,
+                code,
+                message,
+            } => write!(f, "api {} {}: {}", status, code, message),
         }
     }
 }
@@ -829,9 +871,15 @@ mod tests {
 
     #[test]
     fn delete_intent_deserializes() {
-        let json = r#"{"intent_id": "abc-123", "event_id": 100, "calendar_id": 1, "event_version": 5, "confirmation_state": "pending", "expires_at": 1700100000}"#;
+        let json = r#"{"intent_id": "abc-123", "user_id": 9, "oauth_client_id": "client-1", "confirmation_url": "https://app.example.test/confirm-delete/abc-123", "event_id": 100, "calendar_id": 1, "event_version": 5, "confirmation_state": "pending", "expires_at": 1700100000}"#;
         let resp: DeleteIntent = serde_json::from_str(json).unwrap();
         assert_eq!(resp.intent_id, "abc-123");
+        assert_eq!(resp.user_id, 9);
+        assert_eq!(resp.oauth_client_id, "client-1");
+        assert_eq!(
+            resp.confirmation_url,
+            "https://app.example.test/confirm-delete/abc-123"
+        );
         assert_eq!(resp.event_id, 100);
         assert_eq!(resp.calendar_id, 1);
         assert_eq!(resp.event_version, 5);
